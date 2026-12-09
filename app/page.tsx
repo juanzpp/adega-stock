@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { BrowserMultiFormatReader, IScannerControls } from "@zxing/browser";
-import { Camera, PackagePlus, PackageMinus, ScanLine, X, CircleAlert, CheckCircle2 } from "lucide-react";
+import { Camera, PackagePlus, PackageMinus, ScanLine, X, CircleAlert, CheckCircle2, LogIn, LogOut } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 
 type Product = {
@@ -25,6 +25,41 @@ export default function Home() {
   const [reason, setReason] = useState("retirada_manual");
   const [message, setMessage] = useState("Pronto para iniciar uma movimentação.");
   const [busy, setBusy] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authMessage, setAuthMessage] = useState("");
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  useEffect(() => {
+    if (!supabase) { setAuthReady(true); return; }
+    let mounted = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      setIsAdmin(data.session?.user.app_metadata?.role === "admin");
+      setAuthReady(true);
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      setIsAdmin(session?.user.app_metadata?.role === "admin");
+      setAuthReady(true);
+    });
+    return () => { mounted = false; listener.subscription.unsubscribe(); };
+  }, []);
+
+  async function signIn() {
+    if (!supabase) return;
+    setAuthBusy(true); setAuthMessage("");
+    const { error } = await supabase.auth.signInWithPassword({ email: authEmail.trim(), password: authPassword });
+    if (error) setAuthMessage(error.message);
+    else setAuthMessage("Acesso autorizado.");
+    setAuthBusy(false);
+  }
+
+  async function signOut() {
+    await supabase?.auth.signOut();
+    setIsAdmin(false);
+  }
 
   async function stopScanner() {
     controlsRef.current?.stop();
@@ -126,11 +161,26 @@ export default function Home() {
 
   useEffect(() => () => { controlsRef.current?.stop(); }, []);
 
+  if (!authReady) return <main className="shell"><div className="auth-card"><span className="eyebrow">ADEGA STOCK</span><h1>Carregando acesso...</h1></div></main>;
+  if (!supabase) return <main className="shell"><div className="auth-card"><span className="eyebrow">CONFIGURAÇÃO NECESSÁRIA</span><h1>Conexão pendente</h1><p>O aplicativo ainda não recebeu as variáveis públicas do Supabase.</p></div></main>;
+  if (!isAdmin) return (
+    <main className="shell auth-shell">
+      <section className="auth-card">
+        <span className="eyebrow">GESTÃO OPERACIONAL</span><h1>Adega<span>.</span></h1>
+        <h2>Acesso administrativo</h2><p>Entre com seu e-mail e senha cadastrados para o Adega Stock.</p>
+        <label htmlFor="auth-email">E-mail</label><input id="auth-email" type="email" autoComplete="username" value={authEmail} onChange={e=>setAuthEmail(e.target.value)} placeholder="seu@email.com"/>
+        <label htmlFor="auth-password">Senha</label><input id="auth-password" type="password" autoComplete="current-password" value={authPassword} onChange={e=>setAuthPassword(e.target.value)} placeholder="Sua senha"/>
+        <button className="primary-button" disabled={authBusy || !authEmail || !authPassword} onClick={signIn}><LogIn size={18}/>{authBusy ? "Entrando..." : "Entrar"}</button>
+        {authMessage && <p className="auth-message">{authMessage}</p>}
+      </section>
+    </main>
+  );
+
   return (
     <main className="shell">
       <header className="topbar">
         <div><span className="eyebrow">GESTÃO OPERACIONAL</span><h1>Adega<span>.</span></h1></div>
-        <div className="admin-pill">ADMINISTRADOR</div>
+        <button className="admin-pill" onClick={signOut}><LogOut size={14}/> SAIR</button>
       </header>
 
       <section className="intro">
