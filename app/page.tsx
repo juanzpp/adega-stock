@@ -2,238 +2,45 @@
 
 import { useEffect, useRef, useState } from "react";
 import { BrowserMultiFormatReader, IScannerControls } from "@zxing/browser";
-import { Camera, PackagePlus, PackageMinus, ScanLine, X, CircleAlert, CheckCircle2, LogIn, LogOut } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { Camera, Package, ScanLine, ChartNoAxesCombined, Settings, House, Plus, LogIn, LogOut, Bell, Search, X, CheckCircle2, AlertTriangle, ArrowDownToLine, ArrowUpFromLine } from "lucide-react";
 
-type Product = {
-  id: string; name: string; brand: string | null; volume: string | null;
-  stock: number; barcode: string;
-};
-type Mode = "entry" | "exit";
+type Product = { id:string; name:string; brand:string|null; category:string|null; volume:string|null; sale_price_cents:number; low_stock_threshold:number; physical_quantity:number; barcode:string|null; };
+type Tab = "home"|"products"|"scanner"|"reports"|"settings";
+type Mode = "entry"|"exit";
 
 export default function Home() {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const controlsRef = useRef<IScannerControls | null>(null);
-  const [mode, setMode] = useState<Mode>("entry");
-  const [scanning, setScanning] = useState(false);
-  const [barcode, setBarcode] = useState("");
-  const [product, setProduct] = useState<Product | null>(null);
-  const [packageCount, setPackageCount] = useState("0");
-  const [looseCount, setLooseCount] = useState("0");
-  const [unitsPerPackage, setUnitsPerPackage] = useState("1");
-  const [costPerPackage, setCostPerPackage] = useState("");
-  const [reason, setReason] = useState("retirada_manual");
-  const [message, setMessage] = useState("Pronto para iniciar uma movimentação.");
-  const [busy, setBusy] = useState(false);
-  const [authReady, setAuthReady] = useState(false);
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authMessage, setAuthMessage] = useState("");
-  const [isAdmin, setIsAdmin] = useState(false);
-
-  useEffect(() => {
-    if (!supabase) { setAuthReady(true); return; }
-    let mounted = true;
-    supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
-      setIsAdmin(data.session?.user.app_metadata?.role === "admin");
-      setAuthReady(true);
-    });
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      setIsAdmin(session?.user.app_metadata?.role === "admin");
-      setAuthReady(true);
-    });
-    return () => { mounted = false; listener.subscription.unsubscribe(); };
-  }, []);
-
-  async function signIn() {
-    if (!supabase) return;
-    setAuthBusy(true); setAuthMessage("");
-    const { error } = await supabase.auth.signInWithPassword({ email: authEmail.trim(), password: authPassword });
-    if (error) setAuthMessage(error.message);
-    else setAuthMessage("Acesso autorizado.");
-    setAuthBusy(false);
-  }
-
-  async function signOut() {
-    await supabase?.auth.signOut();
-    setIsAdmin(false);
-  }
-
-  async function stopScanner() {
-    controlsRef.current?.stop();
-    controlsRef.current = null;
-    setScanning(false);
-  }
-
-  async function startScanner() {
-    if (!videoRef.current) return;
-    if (!window.isSecureContext) {
-      setMessage("A câmera exige HTTPS ou localhost.");
-      return;
-    }
-    try {
-      const reader = new BrowserMultiFormatReader();
-      setScanning(true);
-      setMessage("Aponte a câmera para o código de barras.");
-      controlsRef.current = await reader.decodeFromVideoDevice(
-        undefined, videoRef.current,
-        async (result) => {
-          if (!result) return;
-          const code = result.getText();
-          await stopScanner();
-          setBarcode(code);
-          await lookupBarcode(code);
-        }
-      );
-    } catch {
-      setScanning(false);
-      setMessage("Não foi possível acessar a câmera. Verifique a permissão do navegador.");
-    }
-  }
-
-  async function lookupBarcode(code: string) {
-    if (!code.trim()) return;
-    setBusy(true);
-    setProduct(null);
-    setMessage("Procurando produto...");
-    try {
-      if (!supabase) {
-        setMessage("Conecte o Supabase usando o arquivo .env.local para pesquisar produtos.");
-        return;
-      }
-      const { data, error } = await supabase.rpc("lookup_product_by_barcode", { p_barcode: code });
-      if (error) throw error;
-      if (data?.length) {
-        const row = data[0];
-        setProduct({
-          id: row.product_id, name: row.name, brand: row.brand, volume: row.volume,
-          stock: Number(row.physical_quantity ?? 0), barcode: code
-        });
-        setMessage("Produto identificado. Informe a quantidade.");
-      } else {
-        setMessage("Produto não encontrado. A próxima etapa habilitará consulta externa e cadastro manual.");
-      }
-    } catch (e) {
-      setMessage(e instanceof Error ? e.message : "Falha ao consultar o produto.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function saveMovement() {
-    if (!supabase || !product) return;
-    const packages = Math.max(0, Number(packageCount) || 0);
-    const loose = Math.max(0, Number(looseCount) || 0);
-    const factor = Math.max(1, Number(unitsPerPackage) || 1);
-    const totalUnits = packages * factor + loose;
-    if (!Number.isInteger(totalUnits) || totalUnits <= 0) {
-      setMessage("Informe uma quantidade válida em caixas ou unidades.");
-      return;
-    }
-    if (mode === "entry" && (!costPerPackage || Number(costPerPackage) < 0)) {
-      setMessage("Informe o custo de compra por caixa/embalagem.");
-      return;
-    }
-    setBusy(true);
-    try {
-      const { error } = await supabase.rpc("record_stock_movement", {
-        p_movement_type: mode,
-        p_reason: mode === "entry" ? "compra" : reason,
-        p_items: [{
-          product_id: product.id,
-          package_quantity: packages,
-          loose_quantity: loose,
-          units_per_package: factor,
-          unit_cost_per_package_cents: mode === "entry" ? Math.round(Number(costPerPackage) * 100) : null
-        }]
-      });
-      if (error) throw error;
-      setMessage(`Movimentação registrada: ${totalUnits} unidade(s).`);
-      setProduct(null); setBarcode(""); setPackageCount("0"); setLooseCount("0"); setCostPerPackage("");
-    } catch (e) {
-      setMessage(e instanceof Error ? e.message : "Não foi possível registrar a movimentação.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  useEffect(() => () => { controlsRef.current?.stop(); }, []);
-
-  if (!authReady) return <main className="shell"><div className="auth-card"><span className="eyebrow">ADEGA STOCK</span><h1>Carregando acesso...</h1></div></main>;
-  if (!supabase) return <main className="shell"><div className="auth-card"><span className="eyebrow">CONFIGURAÇÃO NECESSÁRIA</span><h1>Conexão pendente</h1><p>O aplicativo ainda não recebeu as variáveis públicas do Supabase.</p></div></main>;
-  if (!isAdmin) return (
-    <main className="shell auth-shell">
-      <section className="auth-card">
-        <span className="eyebrow">GESTÃO OPERACIONAL</span><h1>Adega<span>.</span></h1>
-        <h2>Acesso administrativo</h2><p>Entre com seu e-mail e senha cadastrados para o Adega Stock.</p>
-        <label htmlFor="auth-email">E-mail</label><input id="auth-email" type="email" autoComplete="username" value={authEmail} onChange={e=>setAuthEmail(e.target.value)} placeholder="seu@email.com"/>
-        <label htmlFor="auth-password">Senha</label><input id="auth-password" type="password" autoComplete="current-password" value={authPassword} onChange={e=>setAuthPassword(e.target.value)} placeholder="Sua senha"/>
-        <button className="primary-button" disabled={authBusy || !authEmail || !authPassword} onClick={signIn}><LogIn size={18}/>{authBusy ? "Entrando..." : "Entrar"}</button>
-        {authMessage && <p className="auth-message">{authMessage}</p>}
-      </section>
-    </main>
-  );
-
-  return (
-    <main className="shell">
-      <header className="topbar">
-        <div><span className="eyebrow">GESTÃO OPERACIONAL</span><h1>Adega<span>.</span></h1></div>
-        <button className="admin-pill" onClick={signOut}><LogOut size={14}/> SAIR</button>
-      </header>
-
-      <section className="intro">
-        <span className="eyebrow">ESTOQUE CENTRAL</span>
-        <h2>Movimentar bebidas</h2>
-        <p>Escaneie o produto, informe caixas e unidades e registre a movimentação.</p>
-      </section>
-
-      <div className="mode-switch">
-        <button className={mode === "entry" ? "mode active entry" : "mode"} onClick={() => {setMode("entry"); setProduct(null);}}>
-          <PackagePlus size={19}/> Entrada
-        </button>
-        <button className={mode === "exit" ? "mode active exit" : "mode"} onClick={() => {setMode("exit"); setProduct(null);}}>
-          <PackageMinus size={19}/> Saída
-        </button>
-      </div>
-
-      <section className="scanner-card">
-        <div className="section-heading"><div><span className="eyebrow">LEITOR POR CÂMERA</span><h3>Identificar produto</h3></div><ScanLine size={23}/></div>
-        <div className="camera-frame">
-          <video ref={videoRef} muted playsInline className={scanning ? "video visible" : "video"} />
-          {!scanning && <div className="camera-placeholder"><Camera size={35}/><strong>Câmera desligada</strong><span>Toque para iniciar a leitura</span></div>}
-          {scanning && <div className="scan-guide"><span/></div>}
-        </div>
-        <button className="primary-button" onClick={scanning ? stopScanner : startScanner}>
-          {scanning ? <><X size={18}/> Parar câmera</> : <><Camera size={18}/> Abrir leitor</>}
-        </button>
-        <div className="manual-code">
-          <label htmlFor="barcode">Ou digite o código de barras</label>
-          <div className="input-row">
-            <input id="barcode" value={barcode} onChange={e=>setBarcode(e.target.value)} placeholder="Ex.: 789..." inputMode="numeric"/>
-            <button onClick={()=>lookupBarcode(barcode)} disabled={!barcode || busy}>Buscar</button>
-          </div>
-        </div>
-      </section>
-
-      {product && <section className="product-card">
-        <span className="success-tag"><CheckCircle2 size={14}/> PRODUTO IDENTIFICADO</span>
-        <h3>{product.name}</h3>
-        <p>{[product.brand, product.volume].filter(Boolean).join(" • ")}</p>
-        <div className="stock-line"><span>Estoque físico atual</span><strong>{product.stock} un.</strong></div>
-        <div className="two-fields">
-          <div><label>Caixas / fardos</label><input value={packageCount} onChange={e=>setPackageCount(e.target.value)} type="number" min="0" inputMode="numeric"/></div>
-          <div><label>Unidades avulsas</label><input value={looseCount} onChange={e=>setLooseCount(e.target.value)} type="number" min="0" inputMode="numeric"/></div>
-        </div>
-        <div className="field"><label>Unidades por caixa/fardo</label><input value={unitsPerPackage} onChange={e=>setUnitsPerPackage(e.target.value)} type="number" min="1" inputMode="numeric"/></div>
-        {mode === "entry" ? <div className="field"><label>Custo de compra por caixa (R$)</label><input value={costPerPackage} onChange={e=>setCostPerPackage(e.target.value)} type="number" min="0" step="0.01" placeholder="Ex.: 48,00" inputMode="decimal"/></div> :
-          <div className="field"><label>Motivo da saída</label><select value={reason} onChange={e=>setReason(e.target.value)}><option value="retirada_manual">Retirada manual</option><option value="perda_avaria">Perda ou avaria</option><option value="consumo_interno">Consumo interno</option><option value="ajuste">Ajuste autorizado</option></select></div>}
-        <button className="primary-button" disabled={busy} onClick={saveMovement}>{busy ? "Registrando..." : "Confirmar movimentação"}</button>
-      </section>}
-
-      <div className="status"><CircleAlert size={17}/><span>{message}</span></div>
-      <footer>Controle de estoque • Uma adega, um estoque</footer>
-    </main>
-  );
+  const [ready,setReady]=useState(false), [admin,setAdmin]=useState(false);
+  const [email,setEmail]=useState(""), [password,setPassword]=useState(""), [authMsg,setAuthMsg]=useState(""), [authBusy,setAuthBusy]=useState(false);
+  const [tab,setTab]=useState<Tab>("home"), [products,setProducts]=useState<Product[]>([]), [loading,setLoading]=useState(false);
+  const [search,setSearch]=useState(""), [category,setCategory]=useState("Todos"), [barcode,setBarcode]=useState("");
+  const [mode,setMode]=useState<Mode>("entry"), [found,setFound]=useState<Product|null>(null), [packages,setPackages]=useState("0"), [loose,setLoose]=useState("0"), [factor,setFactor]=useState("1"), [cost,setCost]=useState("");
+  const [msg,setMsg]=useState("Seu estoque está pronto para ser organizado."), [busy,setBusy]=useState(false);
+  const [newName,setNewName]=useState(""), [newBrand,setNewBrand]=useState(""), [newCategory,setNewCategory]=useState("Cervejas"), [newVolume,setNewVolume]=useState(""), [newBarcode,setNewBarcode]=useState(""), [newPrice,setNewPrice]=useState(""), [newMin,setNewMin]=useState("6"), [newUnits,setNewUnits]=useState("1");
+  const videoRef=useRef<HTMLVideoElement>(null); const controlsRef=useRef<IScannerControls|null>(null);
+  useEffect(()=>{ if(!supabase){setReady(true);return;} let live=true; supabase.auth.getSession().then(({data})=>{if(!live)return;setAdmin(data.session?.user.app_metadata?.role==="admin");setReady(true);}); const {data:{subscription}}=supabase.auth.onAuthStateChange((_e,s)=>setAdmin(s?.user.app_metadata?.role==="admin")); return()=>{live=false;subscription.unsubscribe();controlsRef.current?.stop();};},[]);
+  async function refresh(){if(!supabase)return;setLoading(true);const {data,error}=await supabase.from("products").select("id,name,brand,category,volume,sale_price_cents,low_stock_threshold,product_packagings(barcode),stock(physical_quantity)").eq("active",true).order("name");if(error){setMsg(error.message);setLoading(false);return;}setProducts((data||[]).map((p:any)=>({...p,barcode:p.product_packagings?.[0]?.barcode??null,physical_quantity:p.stock?.[0]?.physical_quantity??0})));setLoading(false);}
+  useEffect(()=>{if(admin)refresh();},[admin]);
+  async function login(){if(!supabase)return;setAuthBusy(true);setAuthMsg("");const {error}=await supabase.auth.signInWithPassword({email:email.trim(),password});setAuthMsg(error?.message??"Acesso autorizado.");setAuthBusy(false);}
+  async function logout(){await supabase?.auth.signOut();setAdmin(false);}
+  async function lookup(code:string){if(!supabase||!code.trim())return;setBusy(true);setFound(null);const {data,error}=await supabase.rpc("lookup_product_by_barcode",{p_barcode:code.trim()});if(error)setMsg(error.message);else if(data?.length){const p=data[0];setFound({id:p.product_id,name:p.name,brand:p.brand,volume:p.volume,physical_quantity:p.physical_quantity,category:null,sale_price_cents:0,low_stock_threshold:0,barcode:code});setMsg("Produto identificado. Informe a quantidade.");}else setMsg("Código não cadastrado. Cadastre o produto na área Produtos.");setBusy(false);}
+  async function startScan(){if(!videoRef.current)return;try{const reader=new BrowserMultiFormatReader();controlsRef.current=await reader.decodeFromVideoDevice(undefined,videoRef.current,async(result)=>{if(result){const code=result.getText();controlsRef.current?.stop();controlsRef.current=null;setBarcode(code);await lookup(code);}});}catch{setMsg("Não foi possível abrir a câmera. Verifique a permissão do navegador.");}}
+  async function movement(){if(!supabase||!found)return;const q=Math.max(0,Number(packages)||0),u=Math.max(0,Number(loose)||0),f=Math.max(1,Number(factor)||1);if(q*f+u<1){setMsg("Informe uma quantidade maior que zero.");return;}if(mode==="entry"&&(!cost||Number(cost)<0)){setMsg("Informe o custo por embalagem.");return;}setBusy(true);const {error}=await supabase.rpc("record_stock_movement",{p_movement_type:mode,p_reason:mode==="entry"?"compra":"retirada_manual",p_items:[{product_id:found.id,package_quantity:q,loose_quantity:u,units_per_package:f,unit_cost_per_package_cents:mode==="entry"?Math.round(Number(cost)*100):null}]});if(error)setMsg(error.message);else{setMsg("Movimentação registrada com sucesso.");setFound(null);setBarcode("");setPackages("0");setLoose("0");setCost("");await refresh();}setBusy(false);}
+  async function createProduct(){if(!supabase||!newName.trim()||!newVolume.trim()){setMsg("Preencha nome e volume.");return;}setBusy(true);const {data,error}=await supabase.from("products").insert({name:newName.trim(),brand:newBrand.trim()||null,category:newCategory,volume:newVolume.trim(),sale_price_cents:Math.round((Number(newPrice)||0)*100),low_stock_threshold:Number(newMin)||0}).select("id").single();if(error){setMsg(error.message);setBusy(false);return;}const productId=data.id;const {error:packError}=await supabase.from("product_packagings").insert({product_id:productId,label:"Unidade",barcode:newBarcode.trim()||null,units_per_package:Number(newUnits)||1,is_base_unit:true});if(!packError)await supabase.from("stock").insert({product_id:productId,physical_quantity:0});setMsg(packError?packError.message:"Produto cadastrado.");setNewName("");setNewBrand("");setNewVolume("");setNewBarcode("");setNewPrice("");await refresh();setTab("products");setBusy(false);}
+  const filtered=products.filter(p=>(p.name+" "+(p.brand||"")+" "+(p.category||"")).toLowerCase().includes(search.toLowerCase())&&(category==="Todos"||p.category===category));
+  const low=products.filter(p=>p.physical_quantity<=p.low_stock_threshold);
+  const money=(c:number)=>new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format((c||0)/100);
+  if(!ready)return <main className="screen"><div className="glass login"><p className="kicker">ADEGA STOCK</p><h1>Preparando seu espaço...</h1></div></main>;
+  if(!supabase)return <main className="screen"><div className="glass login"><p className="kicker">CONFIGURAÇÃO</p><h1>Conexão pendente</h1><p>Confira as variáveis públicas do Supabase na compilação do projeto.</p></div></main>;
+  if(!admin)return <main className="login-screen"><div className="login-brand"><div className="brand-mark">A<span>.</span></div><p className="kicker">ESTOQUE CENTRAL</p><h1>Adega Stock</h1><p>Controle inteligente para sua adega.</p><div className="login-benefits"><span>◈ Controle de estoque</span><span>↗ Movimentação em tempo real</span><span>◇ Gestão segura</span></div></div><section className="glass login"><div className="user-orb">♙</div><h2>Bem-vindo de volta!</h2><p>Faça login para continuar</p><label>E-mail</label><input value={email} onChange={e=>setEmail(e.target.value)} type="email" placeholder="Seu e-mail"/><label>Senha</label><input value={password} onChange={e=>setPassword(e.target.value)} type="password" placeholder="Sua senha"/><button className="primary" disabled={authBusy||!email||!password} onClick={login}><LogIn size={18}/>{authBusy?"Entrando...":"Entrar"}</button>{authMsg&&<p className="notice">{authMsg}</p>}</section></main>;
+  return <main className="app-shell">
+    <header className="topbar"><div className="brand"><div className="brand-mark small">A<span>.</span></div><div><b>Adega Stock</b><small>Estoque Central</small></div></div><div className="top-actions"><button className="icon-btn" aria-label="Notificações"><Bell size={18}/></button><button className="icon-btn" onClick={logout} aria-label="Sair"><LogOut size={18}/></button></div></header>
+    {tab==="home"&&<><section className="hero"><p className="kicker">PAINEL DE CONTROLE</p><h1>Seu estoque, <em>sob controle.</em></h1><p>Acompanhe os números e mantenha sua adega organizada.</p></section><section className="stats"><article><Package/><strong>{products.length}</strong><span>Produtos ativos</span></article><article className="gold"><AlertTriangle/><strong>{low.length}</strong><span>Estoque baixo</span></article><article><ArrowDownToLine/><strong>{products.reduce((a,p)=>a+p.physical_quantity,0)}</strong><span>Unidades em estoque</span></article></section><section className="glass"><div className="section-title"><div><p className="kicker">ACESSO RÁPIDO</p><h2>O que deseja fazer?</h2></div></div><div className="quick-grid"><button onClick={()=>setTab("scanner")}><ScanLine/><b>Movimentar</b><small>Entrada e saída</small></button><button onClick={()=>setTab("products")}><Package/><b>Produtos</b><small>Catálogo e estoque</small></button><button onClick={()=>setTab("reports")}><ChartNoAxesCombined/><b>Relatórios</b><small>Visão do estoque</small></button></div></section><section className="glass"><div className="section-title"><h2>Estoque crítico</h2><button className="text-btn" onClick={()=>{setTab("products");setCategory("Baixo estoque");}}>Ver produtos</button></div>{low.length?low.slice(0,5).map(p=><div className="product-row" key={p.id}><div className="bottle">◇</div><div className="product-info"><b>{p.name}</b><small>{p.brand||p.category||"Produto"}</small></div><strong className="gold-text">{p.physical_quantity} un.</strong></div>):<p className="muted">Nenhum produto abaixo do estoque mínimo.</p>}</section></>}
+    {tab==="products"&&<><section className="hero"><p className="kicker">PRODUTOS</p><h1>Catálogo e estoque</h1><p>Gerencie os produtos cadastrados na sua adega.</p></section><div className="searchbar"><Search/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Buscar por nome ou marca..."/></div><div className="chips">{["Todos","Cervejas","Destilados","Vinhos","Baixo estoque"].map(c=><button className={category===c?"selected":""} key={c} onClick={()=>setCategory(c)}>{c}</button>)}</div><button className="primary wide" onClick={()=>setTab("new")}><Plus/> Novo produto</button><section className="glass list-card">{loading?<p className="muted">Carregando...</p>:filtered.length?filtered.filter(p=>category!=="Baixo estoque"||p.physical_quantity<=p.low_stock_threshold).map(p=><div className="product-row" key={p.id}><div className="bottle">◇</div><div className="product-info"><b>{p.name}</b><small>{p.brand||"Sem marca"} · {p.volume||"Volume não informado"}</small></div><div className="stock-value"><b className={p.physical_quantity<=p.low_stock_threshold?"gold-text":""}>{p.physical_quantity} un.</b><small>{p.physical_quantity<=p.low_stock_threshold?"Baixo estoque":"Em estoque"}</small></div><strong>{money(p.sale_price_cents)}</strong></div>):<p className="muted">Nenhum produto encontrado. Cadastre o primeiro produto.</p>}</section></>}
+    {tab==="new"&&<><section className="hero"><p className="kicker">CATÁLOGO</p><h1>Novo produto</h1><p>Cadastre uma bebida e configure seu estoque.</p></section><section className="glass form-card"><label>Nome do produto *</label><input value={newName} onChange={e=>setNewName(e.target.value)} placeholder="Ex.: Vinho Reserva Tinto"/><label>Marca</label><input value={newBrand} onChange={e=>setNewBrand(e.target.value)} placeholder="Ex.: Casillero del Diablo"/><label>Categoria *</label><select value={newCategory} onChange={e=>setNewCategory(e.target.value)}><option>Cervejas</option><option>Destilados</option><option>Vinhos</option><option>V odkas</option><option>Outros</option></select><label>Volume *</label><input value={newVolume} onChange={e=>setNewVolume(e.target.value)} placeholder="Ex.: 600 ml"/><label>Preço de venda (R$)</label><input value={newPrice} onChange={e=>setNewPrice(e.target.value)} type="number" min="0" step="0.01" placeholder="0,00"/><label>Código de barras (opcional)</label><input value={newBarcode} onChange={e=>setNewBarcode(e.target.value)} inputMode="numeric" placeholder="789..."/><div className="two-cols"><div><label>Unidades por embalagem</label><input value={newUnits} onChange={e=>setNewUnits(e.target.value)} type="number" min="1"/></div><div><label>Estoque mínimo</label><input value={newMin} onChange={e=>setNewMin(e.target.value)} type="number" min="0"/></div></div><button className="primary wide" disabled={busy} onClick={createProduct}>{busy?"Salvando...":"Salvar produto"}</button></section></>}
+    {tab==="scanner"&&<><section className="hero"><p className="kicker">ESTOQUE CENTRAL</p><h1>Movimentar bebidas</h1><p>Escaneie o código ou digite para identificar o produto.</p></section><div className="switch"><button className={mode==="entry"?"active":""} onClick={()=>setMode("entry")}><ArrowDownToLine/> Entrada</button><button className={mode==="exit"?"active exit":""} onClick={()=>setMode("exit")}><ArrowUpFromLine/> Saída</button></div><section className="glass scanner"><div className="scanner-head"><div><p className="kicker">LEITOR POR CÂMERA</p><h2>Identificar produto</h2></div><ScanLine/></div><div className="camera"><video ref={videoRef} muted playsInline/><div className="scan-frame"/></div><button className="primary wide" onClick={startScan}><Camera/> Abrir leitor</button><label>Código de barras</label><div className="searchbar"><input value={barcode} onChange={e=>setBarcode(e.target.value)} placeholder="Ex.: 789..."/><button onClick={()=>lookup(barcode)} disabled={busy}>Buscar</button></div></section>{found&&<section className="glass form-card"><p className="success"><CheckCircle2/> Produto identificado</p><h2>{found.name}</h2><p className="muted">{found.brand} · {found.volume}</p><p>Estoque atual: <b>{found.physical_quantity} un.</b></p><div className="two-cols"><div><label>Caixas/fardos</label><input type="number" min="0" value={packages} onChange={e=>setPackages(e.target.value)}/></div><div><label>Unidades avulsas</label><input type="number" min="0" value={loose} onChange={e=>setLoose(e.target.value)}/></div></div><label>Unidades por caixa</label><input type="number" min="1" value={factor} onChange={e=>setFactor(e.target.value)}/>{mode==="entry"&&<><label>Custo por caixa (R$)</label><input type="number" min="0" step="0.01" value={cost} onChange={e=>setCost(e.target.value)}/></>}<button className="primary wide" disabled={busy} onClick={movement}>Confirmar movimentação</button></section>}</>}
+    {tab==="reports"&&<><section className="hero"><p className="kicker">DESEMPENHO</p><h1>Relatórios</h1><p>Indicadores calculados a partir do estoque atual.</p></section><section className="stats"><article><Package/><strong>{products.length}</strong><span>Produtos ativos</span></article><article className="gold"><AlertTriangle/><strong>{low.length}</strong><span>Produtos críticos</span></article><article><ChartNoAxesCombined/><strong>{products.reduce((a,p)=>a+p.physical_quantity,0)}</strong><span>Unidades totais</span></article></section><section className="glass"><h2>Valor estimado em estoque</h2><div className="report-total">{money(products.reduce((a,p)=>a+p.physical_quantity*p.sale_price_cents,0))}</div><p className="muted">Estimativa pelo preço de venda cadastrado, não representa lucro.</p></section><section className="glass"><h2>Produtos com estoque baixo</h2>{low.map(p=><div className="product-row" key={p.id}><div className="product-info"><b>{p.name}</b><small>Mínimo: {p.low_stock_threshold} unidades</small></div><strong className="gold-text">{p.physical_quantity} un.</strong></div>)}</section></>}
+    {tab==="settings"&&<><section className="hero"><p className="kicker">ADMINISTRAÇÃO</p><h1>Ajustes</h1><p>Preferências e segurança da sua adega.</p></section><section className="glass settings-list"><div><b>Perfil da adega</b><small>Identidade e informações do estabelecimento</small></div><div><b>Usuários e permissões</b><small>Acesso administrativo protegido</small></div><div><b>Backup e segurança</b><small>Seus dados permanecem no Supabase</small></div><div><b>Aparência</b><small>Tema escuro com destaque roxo</small></div><button className="danger wide" onClick={logout}><LogOut/> Sair da conta</button></section></>}
+    <p className="status">{msg}</p><nav className="bottom-nav">{([{id:"home",label:"Início",icon:House},{id:"products",label:"Produtos",icon:Package},{id:"scanner",label:"Scanner",icon:ScanLine},{id:"reports",label:"Relatórios",icon:ChartNoAxesCombined},{id:"settings",label:"Ajustes",icon:Settings}] as const).map(n=><button key={n.id} className={tab===n.id?"current":""} onClick={()=>setTab(n.id)}><n.icon/><small>{n.label}</small></button>)}</nav>
+  </main>;
 }
